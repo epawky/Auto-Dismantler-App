@@ -1,0 +1,30 @@
+node_modules
+.env
+.env.local
+.env.production
+.env.*.local
+
+# Build outputs
+/build
+/dist
+.cache
+
+# Prisma
+prisma/dev.sqlite
+prisma/dev.sqlite-journal
+
+# IDE
+.idea
+.vscode
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Shopify
+.shopify
+
+.vercel
+.env*.local

@@ -1,0 +1,1011 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DATABASE_URL_UNPOOLED")
+}
+
+model Session {
+  id            String    @id
+  shop          String
+  state         String
+  isOnline      Boolean   @default(false)
+  scope         String?
+  expires       DateTime?
+  accessToken   String
+  userId        BigInt?
+  firstName     String?
+  lastName      String?
+  email         String?
+  accountOwner  Boolean   @default(false)
+  locale        String?
+  collaborator  Boolean?  @default(false)
+  emailVerified Boolean?  @default(false)
+}
+
+model InventorySync {
+  id               String   @id @default(cuid())
+  shopifyProductId String
+  odooProductId    String?
+  lastSyncedAt     DateTime @default(now())
+  syncStatus       String   @default("pending")
+  errorMessage     String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+}
+
+model OdooSettings {
+  id         String   @id @default(cuid())
+  shop       String   @unique
+  odooUrl    String
+  odooDb     String
+  odooUser   String
+  odooApiKey String
+  isActive   Boolean  @default(true)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+}
+
+model MiniPart {
+  id              String            @id @default(cuid())
+  articleNo       String            @unique
+  brandName       String?
+  brandId         Int?
+  articleId       Int?
+  description     String?
+  genericArticle  String?
+  oemNumbers      String[]
+  crossReferences String[]
+  imageUrl        String?
+  rawData         Json?
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+  platformId      String?
+  categoryId      String?
+  category        MiniPartCategory? @relation(fields: [categoryId], references: [id])
+  platform        MiniPlatform?     @relation(fields: [platformId], references: [id])
+
+  @@index([brandName])
+  @@index([description])
+  @@index([platformId])
+  @@index([categoryId])
+}
+
+model MiniVin {
+  id        String   @id @default(cuid())
+  vin       String   @unique
+  make      String?
+  model     String?
+  year      String?
+  engine    String?
+  fuelType  String?
+  details   Json?
+  rawData   Json?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([vin])
+}
+
+model VehicleSpec {
+  id               String        @id @default(cuid())
+  vehicleId        Int           @unique
+  manufacturerId   Int?
+  modelId          Int?
+  name             String?
+  constructionType String?
+  engineType       String?
+  powerHp          String?
+  powerKw          String?
+  capacity         String?
+  cylinders        String?
+  valves           String?
+  fuelType         String?
+  driveType        String?
+  brakeSystem      String?
+  details          Json?
+  rawData          Json?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+  platformId       String?
+  platform         MiniPlatform? @relation(fields: [platformId], references: [id])
+
+  @@index([name])
+  @@index([platformId])
+}
+
+model MiniVehicle {
+  id         String       @id
+  platformId String
+  year       Int
+  model      String
+  trim       String?
+  engine     String?
+  drivetrain String?
+  createdAt  DateTime     @default(now())
+  updatedAt  DateTime     @updatedAt
+  platform   MiniPlatform @relation(fields: [platformId], references: [id])
+
+  @@index([platformId])
+  @@index([year])
+  @@index([engine])
+}
+
+model MiniFitment {
+  id         String           @id @default(cuid())
+  categoryId String
+  platformId String
+  engine     String           @default("ALL")
+  yearStart  Int
+  yearEnd    Int
+  notes      String?
+  createdAt  DateTime         @default(now())
+  updatedAt  DateTime         @updatedAt
+  category   MiniPartCategory @relation(fields: [categoryId], references: [id])
+  platform   MiniPlatform     @relation(fields: [platformId], references: [id])
+
+  @@index([categoryId])
+  @@index([platformId])
+  @@index([engine])
+}
+
+model MiniPlatform {
+  id           String        @id @default(cuid())
+  platformCode String        @unique
+  startYear    Int?
+  endYear      Int?
+  notes        String?
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  fitments     MiniFitment[]
+  parts        MiniPart[]
+  vehicles     MiniVehicle[]
+  vehicleSpecs VehicleSpec[]
+
+  @@index([platformCode])
+}
+
+/// Mini Cooper exterior and interior color options
+model MiniColor {
+  id           String   @id @default(cuid())
+  code         String   @unique        // Color code (e.g., "851" for Chili Red)
+  name         String                  // Display name (e.g., "Chili Red")
+  colorType    String                  // "exterior" or "interior"
+  hexCode      String?                 // Hex color for UI display (e.g., "#B91C1C")
+  isMetallic   Boolean  @default(false)
+  yearStart    Int?                    // First year this color was available
+  yearEnd      Int?                    // Last year this color was available (null = current)
+  notes        String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([colorType])
+  @@index([code])
+}
+
+model MiniPartCategory {
+  id               String             @id @default(cuid())
+  name             String             @unique
+  parentCategoryId String?
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+  fitments         MiniFitment[]
+  parts            MiniPart[]
+  parentCategory   MiniPartCategory?  @relation("CategoryHierarchy", fields: [parentCategoryId], references: [id])
+  subCategories    MiniPartCategory[] @relation("CategoryHierarchy")
+
+  @@index([parentCategoryId])
+}
+
+model MiniModelAlias {
+  id             String   @id @default(cuid())
+  alias          String   @unique
+  canonicalModel String
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@index([alias])
+}
+
+// =============================================================================
+// PROJECTION LAYER - Shopify Listing Preparation from Odoo mini.used.part
+// =============================================================================
+
+/// Sync status for used part projections
+enum UsedPartSyncStatus {
+  pending      // New part, never synced
+  ready        // All blockers resolved, ready to publish
+  blocked      // Has blockers preventing publish
+  synced       // Successfully synced to Shopify
+  failed       // Last sync attempt failed
+  archived     // Part sold/scrapped, no longer active
+}
+
+/// Represents a normalized projection of an Odoo mini.used.part for Shopify publishing
+model UsedPartProjection {
+  id                    String              @id @default(cuid())
+
+  // Odoo source reference (canonical link)
+  odooUsedPartId        Int                 @unique
+  odooUsedPartRef       String              // internal_part_id from Odoo (e.g., "UP/2026/00042")
+  odooProductId         Int?                // product_id from Odoo
+  odooDonorVehicleId    Int?                // donor_vehicle_id from Odoo
+
+  // Shopify target reference (set after successful sync)
+  shopifyProductId      String?             // Shopify product GID
+  shopifyVariantId      String?             // Shopify variant GID
+  shopifyInventoryItemId String?            // Shopify inventory item GID
+
+  // Sync status
+  syncStatus            UsedPartSyncStatus  @default(pending)
+  lastSyncAt            DateTime?
+  lastSyncError         String?
+  syncAttempts          Int                 @default(0)
+
+  // Content checksum for change detection
+  contentChecksum       String?             // SHA-256 of normalized content
+  priceChecksum         String?             // SHA-256 of price fields
+  imageChecksum         String?             // SHA-256 of image URLs
+
+  // Normalized listing content (projected from Odoo)
+  title                 String              // listing_title or generated
+  description           String?             // listing_description HTML
+  conditionSummary      String?             // condition_summary
+  bulletPoints          String[]            // bullet_points split by newline
+  buyerNotes            String?             // buyer_notes
+
+  // Part identification
+  partCode              String?             // platform_code from Odoo
+  partName              String?             // product name
+  conditionGrade        String?             // condition_grade (a/b/c/d)
+  sourceSide            String?             // source_side (left/right/front/rear)
+
+  // Donor vehicle metadata
+  donorRef              String?             // donor vehicle ID reference
+  donorVin              String?             // VIN from donor
+  sourceYear            Int?                // source_year
+  sourceModel           String?             // source_model
+  sourceTrim            String?             // source_trim
+  sourceEngine          String?             // source_engine
+  sourceColor           String?             // source_color
+  platformCode          String?             // platform_code
+
+  // Pricing (multiple candidates)
+  estimatedPrice        Float?              // estimated_sale_price from Odoo
+  publishedPrice        Float?              // published_price from Odoo
+  actualPrice           Float?              // Resolved price for Shopify
+  costValue             Float?              // cost_value for margin tracking
+  pricingStrategy       String?             // How price was determined
+
+  // Stock/inventory
+  serialNumber          String?             // serial_name from Odoo
+  binLocation           String?             // location description
+  qtyAvailable          Int                 @default(1)
+
+  // Images (URLs or base64 references)
+  primaryImageUrl       String?
+  additionalImageUrls   String[]
+
+  // Listing readiness flags (computed from Odoo)
+  hasPhoto              Boolean             @default(false)
+  hasListingCopy        Boolean             @default(false)
+  hasFitment            Boolean             @default(false)
+  isSaleable            Boolean             @default(true)
+  isListed              Boolean             @default(false)
+
+  // Publish blockers (JSON array of blocker codes)
+  publishBlockers       String[]
+
+  // Odoo state tracking
+  odooState             String?             // state field from Odoo
+  odooListingStatus     String?             // listing_status from Odoo
+  odooOperationalBucket String?             // operational_bucket from Odoo
+
+  // Versioning
+  version               Int                 @default(1)
+  supersededAt          DateTime?
+
+  // AI Listing Generation
+  latestAiListingDraftId String?
+  aiListingStatus        String?             // draft, validated, needs_review, approved
+  aiReadyForReview       Boolean             @default(false)
+
+  // Review Workflow
+  reviewStatus              String?           // pending, in_review, approved, rejected, changes_requested
+  reviewApprovedForPublish  Boolean           @default(false)
+  reviewLastAt              DateTime?
+
+  // Fitment Resolution
+  fitmentSummary            String?
+  fitmentWarningsJson       Json?
+  fitmentResolutionStatus   String?           // resolved, partial, missing, ambiguous
+  fitmentResolvedAt         DateTime?
+
+  // Timestamps
+  odooCreatedAt         DateTime?
+  odooUpdatedAt         DateTime?
+  projectedAt           DateTime            @default(now())
+  createdAt             DateTime            @default(now())
+  updatedAt             DateTime            @updatedAt
+
+  @@index([syncStatus])
+  @@index([odooUsedPartRef])
+  @@index([shopifyProductId])
+  @@index([platformCode])
+  @@index([odooState])
+  @@index([projectedAt])
+  @@index([aiListingStatus])
+}
+
+/// Tracks sync events for audit and debugging
+model UsedPartSyncEvent {
+  id                String   @id @default(cuid())
+  projectionId      String
+  eventType         String   // project, publish, update, archive, error
+  eventData         Json?    // Additional event details
+  errorMessage      String?
+  idempotencyKey    String?
+  status            String?  // pending, success, error, skipped
+  resultJson        Json?
+  createdAt         DateTime @default(now())
+
+  @@index([projectionId])
+  @@index([eventType])
+  @@index([createdAt])
+  @@index([idempotencyKey])
+}
+
+// =============================================================================
+// SYNC HARDENING LAYER - Audit Trail, Conflict Detection, Idempotency
+// =============================================================================
+
+/// Run type for sync operations
+enum SyncRunType {
+  projection_refresh
+  publish_prepare
+  publish_push
+  webhook_reconcile
+  manual_review
+}
+
+/// Source system for sync operations
+enum SyncSource {
+  app
+  shopify
+  odoo
+}
+
+/// Status for sync runs
+enum SyncRunStatus {
+  running
+  success
+  partial
+  error
+  cancelled
+}
+
+/// Trigger mode for sync runs
+enum SyncTriggerMode {
+  manual
+  scheduled
+  webhook
+  internal
+}
+
+/// Entity type for sync attempts
+enum SyncEntityType {
+  used_part
+  product
+  inventory
+  unknown
+}
+
+/// Operation type for sync attempts
+enum SyncOperation {
+  projection_refresh
+  publish_prepare
+  publish_create
+  publish_update
+  publish_archive
+  reconcile
+  skip
+}
+
+/// Status for sync attempts
+enum SyncAttemptStatus {
+  pending
+  success
+  error
+  skipped
+  conflict
+}
+
+/// Conflict status for used part mappings
+enum ConflictStatus {
+  none
+  needs_review
+  checksum_mismatch
+  missing_shopify_link
+  deleted_upstream
+  stale_projection
+}
+
+/// Represents a batch-level sync execution or refresh run
+model SyncRun {
+  id              String          @id @default(cuid())
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+
+  // Tenant/Shop scope
+  tenantId        String
+  shopId          String
+
+  // Run configuration
+  runType         SyncRunType
+  source          SyncSource
+  status          SyncRunStatus   @default(running)
+  triggerMode     SyncTriggerMode @default(manual)
+
+  // Timing
+  startedAt       DateTime        @default(now())
+  finishedAt      DateTime?
+
+  // Idempotency
+  idempotencyKey  String?
+
+  // Counts
+  totalItems      Int             @default(0)
+  successCount    Int             @default(0)
+  errorCount      Int             @default(0)
+  skippedCount    Int             @default(0)
+  conflictCount   Int             @default(0)
+
+  // Metadata
+  notes           String?
+  resultJson      Json?
+
+  // Relations
+  syncAttempts    SyncAttempt[]
+
+  @@index([tenantId])
+  @@index([shopId])
+  @@index([runType])
+  @@index([status])
+  @@index([startedAt])
+  @@index([idempotencyKey])
+}
+
+/// Represents a single item-level sync attempt for a used part / projection / publish action
+model SyncAttempt {
+  id                    String            @id @default(cuid())
+  createdAt             DateTime          @default(now())
+  updatedAt             DateTime          @updatedAt
+
+  // Tenant/Shop scope
+  tenantId              String
+  shopId                String
+
+  // Parent run (optional)
+  syncRunId             String?
+  syncRun               SyncRun?          @relation(fields: [syncRunId], references: [id])
+
+  // Entity references
+  usedPartMappingId     String?
+  usedPartProjectionId  String?
+  syncEventId           String?
+
+  // Entity identification
+  entityType            SyncEntityType    @default(unknown)
+  entityKey             String
+
+  // Operation details
+  operation             SyncOperation
+  status                SyncAttemptStatus @default(pending)
+
+  // Idempotency and checksums
+  idempotencyKey        String?
+  sourceChecksum        String?
+  targetChecksum        String?
+
+  // Payloads and results
+  payloadJson           Json?
+  resultJson            Json?
+  errorMessage          String?
+
+  // Conflict tracking
+  conflictCode          String?
+  conflictMessage       String?
+
+  // Timing
+  attemptedAt           DateTime          @default(now())
+  finishedAt            DateTime?
+
+  @@index([tenantId])
+  @@index([shopId])
+  @@index([operation])
+  @@index([status])
+  @@index([entityKey])
+  @@index([idempotencyKey])
+  @@index([attemptedAt])
+  @@index([syncRunId])
+}
+
+/// Mapping between Odoo used parts and Shopify products
+model UsedPartMapping {
+  id                      String          @id @default(cuid())
+  createdAt               DateTime        @default(now())
+  updatedAt               DateTime        @updatedAt
+
+  // Tenant/Shop scope
+  tenantId                String
+  shopId                  String
+
+  // Odoo reference
+  odooUsedPartId          Int             @unique
+  odooUsedPartRef         String?
+
+  // Shopify reference
+  shopifyProductId        String?
+  shopifyVariantId        String?
+  shopifyInventoryItemId  String?
+  shopifyLocationId       String?
+
+  // Projection link
+  projectionId            String?
+
+  // Sync status
+  syncStatus              String          @default("pending")
+  lastSyncAt              DateTime?
+  isPublished             Boolean         @default(false)
+
+  // Publish state tracking
+  publishState            String?         // draft, published, archived, error
+  lastPublishedAt         DateTime?
+  lastArchivedAt          DateTime?
+  lastPublishError        String?
+
+  // Conflict tracking
+  conflictStatus          ConflictStatus  @default(none)
+  conflictMessage         String?
+  lastConflictAt          DateTime?
+
+  // Audit timestamps
+  lastAttemptAt           DateTime?
+  lastSuccessfulSyncAt    DateTime?
+
+  // Checksum tracking
+  lastProjectionChecksum  String?
+  lastPublishedChecksum   String?
+
+  // Relations
+  aiListingDrafts         AiListingDraft[]
+  publishExecutions       PublishExecutionRecord[]
+
+  @@index([tenantId])
+  @@index([shopId])
+  @@index([odooUsedPartId])
+  @@index([shopifyProductId])
+  @@index([projectionId])
+  @@index([conflictStatus])
+  @@index([publishState])
+  @@index([isPublished])
+}
+
+// =============================================================================
+// AI LISTING GENERATION - Draft Persistence and Audit
+// =============================================================================
+
+/// Status for AI-generated listing drafts
+enum AiListingDraftStatus {
+  draft
+  validated
+  needs_review
+  rejected
+  approved
+  superseded
+}
+
+/// Persists AI-generated listing drafts for a specific projected used part
+model AiListingDraft {
+  id                        String               @id @default(cuid())
+  createdAt                 DateTime             @default(now())
+  updatedAt                 DateTime             @updatedAt
+
+  // Tenant/Shop scope
+  tenantId                  String
+  shopId                    String
+
+  // Entity references
+  odooUsedPartId            Int
+  usedPartProjectionId      String?
+  usedPartMappingId         String?
+  syncRunId                 String?
+  syncAttemptId             String?
+
+  // Source checksum for deduplication
+  sourceChecksum            String
+
+  // Canonical title (locked, must not be modified by AI)
+  canonicalTitle            String
+
+  // AI-generated content
+  generatedSubtitle         String?
+  generatedBulletPointsJson Json?
+  generatedConditionSummary String?
+  generatedBuyerNotes       String?
+  generatedFitmentSummary   String?
+  generatedDescriptionHtml  String?
+  generatedWarningsJson     Json?
+
+  // Validation and guardrails
+  guardrailFlagsJson        Json?
+  validationErrorsJson      Json?
+
+  // AI provider metadata
+  modelProvider             String
+  modelName                 String
+  promptVersion             String
+
+  // Status and review
+  status                    AiListingDraftStatus @default(draft)
+  humanReviewed             Boolean              @default(false)
+  approvedForPublish        Boolean              @default(false)
+  supersededAt              DateTime?
+
+  // Raw AI response for debugging
+  rawResponseJson           Json?
+
+  // Review link
+  reviewItemId              String?
+
+  // Relations
+  usedPartMapping           UsedPartMapping?     @relation(fields: [usedPartMappingId], references: [id])
+
+  @@index([tenantId])
+  @@index([shopId])
+  @@index([odooUsedPartId])
+  @@index([status])
+  @@index([sourceChecksum])
+  @@index([createdAt])
+  @@index([usedPartProjectionId])
+}
+
+// =============================================================================
+// VIN DECODER - Cached Decode Records with Canonical Vehicle Normalization
+// =============================================================================
+
+/// Status for VIN decode operations
+enum VinDecodeStatus {
+  success
+  partial
+  invalid_vin
+  error
+  pending
+}
+
+/// Cached VIN decode record with normalized vehicle data
+model VinDecodeRecord {
+  id                    String          @id @default(cuid())
+  createdAt             DateTime        @default(now())
+  updatedAt             DateTime        @updatedAt
+
+  // Tenant/Shop scope
+  tenantId              String
+  shopId                String
+
+  // VIN identification
+  vin                   String
+  vinHash               String          // SHA-256 for indexing
+
+  // Provider metadata
+  provider              String          // e.g., "nhtsa", "carmd", "vincario"
+  providerVersion       String?         // API version used
+
+  // Decode status
+  decodeStatus          VinDecodeStatus @default(pending)
+  errorMessage          String?
+
+  // Raw provider response (for debugging/auditing)
+  rawPayloadJson        Json?
+
+  // Normalized payload (intermediate normalized form)
+  normalizedPayloadJson Json?
+
+  // Canonical MINI vehicle fields (normalized output)
+  canonicalMake         String?         // e.g., "MINI"
+  canonicalModel        String?         // e.g., "Cooper", "Cooper S", "JCW"
+  canonicalTrim         String?         // e.g., "Base", "S", "JCW"
+  canonicalEngine       String?         // e.g., "1.6L Supercharged", "2.0L Turbo"
+  canonicalBodyStyle    String?         // e.g., "Hardtop", "Convertible", "Clubman"
+  canonicalDrivetrain   String?         // e.g., "FWD", "AWD"
+  canonicalTransmission String?         // e.g., "Manual 6-speed", "Automatic"
+  canonicalGeneration   String?         // e.g., "R53", "F56"
+
+  // Model year (extracted)
+  modelYear             Int?
+
+  // Checksum for change detection
+  checksum              String?         // SHA-256 of normalized fields
+
+  // Timestamps
+  decodedAt             DateTime?       // When decode completed
+  lastUsedAt            DateTime?       // Last time this record was used
+
+  @@unique([tenantId, shopId, vinHash])
+  @@index([tenantId])
+  @@index([shopId])
+  @@index([vin])
+  @@index([vinHash])
+  @@index([canonicalGeneration])
+  @@index([modelYear])
+  @@index([decodedAt])
+}
+
+// =============================================================================
+// FITMENT RESOLUTION - Canonical Fitment Records for Used Parts
+// =============================================================================
+
+/// Source of fitment record
+enum FitmentRecordSource {
+  odoo
+  manual
+  normalized
+  imported
+}
+
+/// Persists canonical fitment rows for a used part
+model UsedPartFitmentRecord {
+  id                    String              @id @default(cuid())
+  createdAt             DateTime            @default(now())
+  updatedAt             DateTime            @updatedAt
+
+  // Tenant/Shop scope
+  tenantId              String
+  shopId                String
+
+  // Entity reference
+  odooUsedPartId        Int
+  usedPartProjectionId  String?
+
+  // Fitment specification
+  platformCode          String
+  yearFrom              Int?
+  yearTo                Int?
+  model                 String?
+  trim                  String?
+  engine                String?
+  side                  String?
+
+  // Notes
+  fitmentNotes          String?
+  exclusionNotes        String?
+  publicFitmentNotes    String?
+
+  // Flags
+  isExact               Boolean             @default(false)
+  isVerified            Boolean             @default(false)
+  isPrimary             Boolean             @default(false)
+
+  // Source tracking
+  source                FitmentRecordSource @default(odoo)
+  checksum              String?
+
+  @@index([tenantId])
+  @@index([shopId])
+  @@index([odooUsedPartId])
+  @@index([platformCode])
+  @@index([isPrimary])
+  @@index([isVerified])
+}
+
+// =============================================================================
+// REVIEW WORKFLOW - Human Review and Approval Queue
+// =============================================================================
+
+/// Type of review item
+enum ReviewType {
+  listing
+  fitment
+  publish_readiness
+  manual
+}
+
+/// Status of review item
+enum ReviewItemStatus {
+  pending
+  in_review
+  approved
+  rejected
+  changes_requested
+  superseded
+}
+
+/// Priority level for review items
+enum ReviewPriority {
+  low
+  medium
+  high
+  urgent
+}
+
+/// Decision type for review actions
+enum ReviewDecisionType {
+  approve
+  reject
+  request_changes
+  override_blockers
+  reopen
+}
+
+/// Represents the current review state for a used-part projection/listing candidate
+model ReviewItem {
+  id                    String            @id @default(cuid())
+  createdAt             DateTime          @default(now())
+  updatedAt             DateTime          @updatedAt
+
+  // Tenant/Shop scope
+  tenantId              String
+  shopId                String
+
+  // Entity references
+  odooUsedPartId        Int
+  usedPartProjectionId  String
+  usedPartMappingId     String?
+  aiListingDraftId      String?
+
+  // Review configuration
+  reviewType            ReviewType        @default(listing)
+  status                ReviewItemStatus  @default(pending)
+  priority              ReviewPriority    @default(medium)
+
+  // Content
+  title                 String
+  summary               String?
+
+  // Issues and warnings
+  blockerCodesJson      Json?
+  warningCodesJson      Json?
+  reviewReasonsJson     Json?
+
+  // Review flags
+  requiresHumanReview   Boolean           @default(true)
+  approvedForPublish    Boolean           @default(false)
+
+  // Assignment
+  currentAssignee       String?
+  currentReviewer       String?
+
+  // Decision tracking
+  lastDecisionAt        DateTime?
+  lastDecisionBy        String?
+  latestDecisionId      String?
+
+  // Snapshot for change detection
+  snapshotChecksum      String?
+  contextJson           Json?
+
+  // Relations
+  decisions             ReviewDecision[]
+
+  @@index([tenantId])
+  @@index([shopId])
+  @@index([odooUsedPartId])
+  @@index([status])
+  @@index([reviewType])
+  @@index([priority])
+  @@index([approvedForPublish])
+  @@index([createdAt])
+  @@index([usedPartProjectionId])
+}
+
+/// Audit history of review decisions
+model ReviewDecision {
+  id                    String              @id @default(cuid())
+  createdAt             DateTime            @default(now())
+  updatedAt             DateTime            @updatedAt
+
+  // Tenant/Shop scope
+  tenantId              String
+  shopId                String
+
+  // Review item reference
+  reviewItemId          String
+  reviewItem            ReviewItem          @relation(fields: [reviewItemId], references: [id])
+
+  // Decision details
+  decision              ReviewDecisionType
+  decisionBy            String
+  decisionNotes         String?
+
+  // Override tracking
+  overrideCodesJson     Json?
+
+  // Resulting state
+  resultingStatus       ReviewItemStatus
+  approvedForPublish    Boolean             @default(false)
+
+  // Snapshot at time of decision
+  snapshotJson          Json?
+
+  @@index([tenantId])
+  @@index([shopId])
+  @@index([reviewItemId])
+  @@index([decision])
+  @@index([createdAt])
+}
+
+// =============================================================================
+// PUBLISH EXECUTION - Shopify Publish/Archive Execution Records
+// =============================================================================
+
+/// Action type for publish execution
+enum PublishAction {
+  create
+  update
+  archive
+}
+
+/// Status for publish execution
+enum PublishExecutionStatus {
+  pending
+  success
+  error
+  skipped
+  conflict
+}
+
+/// Persists item-level Shopify publish/archive execution attempts
+model PublishExecutionRecord {
+  id                    String                  @id @default(cuid())
+  createdAt             DateTime                @default(now())
+  updatedAt             DateTime                @updatedAt
+
+  // Tenant/Shop scope
+  tenantId              String
+  shopId                String
+
+  // Entity references
+  odooUsedPartId        Int
+  usedPartProjectionId  String?
+  usedPartMappingId     String?
+  aiListingDraftId      String?
+  reviewItemId          String?
+  syncRunId             String?
+  syncAttemptId         String?
+
+  // Execution details
+  action                PublishAction
+  status                PublishExecutionStatus  @default(pending)
+  idempotencyKey        String
+  sourceChecksum        String?
+
+  // Payloads and results
+  payloadJson           Json?
+  resultJson            Json?
+  errorMessage          String?
+
+  // Shopify response data
+  shopifyProductId      String?
+  shopifyVariantId      String?
+  shopifyInventoryItemId String?
+
+  // Timing
+  executedAt            DateTime                @default(now())
+  finishedAt            DateTime?
+
+  // Relations
+  usedPartMapping       UsedPartMapping?        @relation(fields: [usedPartMappingId], references: [id])
+
+  @@index([tenantId])
+  @@index([shopId])
+  @@index([odooUsedPartId])
+  @@index([action])
+  @@index([status])
+  @@index([idempotencyKey])
+  @@index([executedAt])
+  @@index([usedPartMappingId])
+  @@index([syncRunId])
+}
